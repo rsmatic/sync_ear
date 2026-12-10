@@ -61,6 +61,9 @@ Minimum: Android 7.0 (API 24).
 
 - **Latency**: roughly 40–80 ms on the host's own WiFi with a wired headset (depends on the phone). **Bluetooth** headsets add roughly 150–250 ms,
   so wired is better for musicians.
+- **Bluetooth earbuds (mic + sound)**: turn on "Use Bluetooth earbuds" on the home screen. This uses Bluetooth call mode
+  (SCO, or LE Audio on Android 13+ earbuds that support it). Call mode is the only way to use the earbuds' mic. It has
+  less delay than music mode, but phone-call sound quality. Connect the earbuds before starting the group.
 - **5 GHz WiFi** or the host's Hotspot gives the best results.
 - Some routers, especially public or hotel WiFi, use "client isolation", so phones can't see each other.
   Use the host's Hotspot instead.

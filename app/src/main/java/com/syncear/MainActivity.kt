@@ -67,7 +67,8 @@ import kotlin.math.sqrt
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        volumeControlStream = AudioManager.STREAM_MUSIC // volume keys control the in-ear volume
+        // Volume keys control whatever stream is playing (media normally, call volume in Bluetooth call mode).
+        volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { App() }
@@ -119,8 +120,10 @@ private fun App() {
     if (state.running) {
         SessionScreen(state, onStop = { Session.stop() })
     } else {
-        HomeScreen(state.error) { host, ip, name, hotspot ->
-            withPermissions(host && hotspot) { SessionService.start(ctx, host, ip, name, host && hotspot) }
+        HomeScreen(state.error) { host, ip, name, hotspot, bluetooth ->
+            withPermissions(host && hotspot) {
+                SessionService.start(ctx, host, ip, name, host && hotspot, bluetooth)
+            }
         }
     }
 }
@@ -131,13 +134,14 @@ private fun granted(ctx: Context, perm: String) =
 @Composable
 private fun HomeScreen(
     error: String?,
-    onStart: (host: Boolean, ip: String?, name: String, hotspot: Boolean) -> Unit,
+    onStart: (host: Boolean, ip: String?, name: String, hotspot: Boolean, bluetooth: Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("syncear", Context.MODE_PRIVATE) }
     var name by remember { mutableStateOf(prefs.getString("name", null) ?: (Build.MODEL ?: "")) }
     var manualIp by remember { mutableStateOf(prefs.getString("lastIp", "") ?: "") }
     var hotspot by remember { mutableStateOf(prefs.getBoolean("hotspot", true)) }
+    var bluetooth by remember { mutableStateOf(prefs.getBoolean("bluetooth", false)) }
 
     val discovery = remember { Discovery(ctx.applicationContext) }
     DisposableEffect(Unit) {
@@ -147,10 +151,12 @@ private fun HomeScreen(
     val hosts by discovery.hosts.collectAsState()
 
     fun go(host: Boolean, ip: String?) {
-        val e = prefs.edit().putString("name", name.trim()).putBoolean("hotspot", hotspot)
+        val e = prefs.edit().putString("name", name.trim())
+            .putBoolean("hotspot", hotspot)
+            .putBoolean("bluetooth", bluetooth)
         if (ip != null) e.putString("lastIp", ip.trim())
         e.apply()
-        onStart(host, ip, name, hotspot)
+        onStart(host, ip, name, hotspot, bluetooth)
     }
 
     Column(
@@ -178,6 +184,19 @@ private fun HomeScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Use Bluetooth earbuds (mic + sound)")
+                Text(
+                    "Uses call mode so the earbuds' mic works. Sounds like a phone call, " +
+                        "with less delay than Bluetooth music mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = bluetooth, onCheckedChange = { bluetooth = it })
+        }
 
         HorizontalDivider()
         Text("1. Create a group", style = MaterialTheme.typography.titleMedium)
@@ -312,6 +331,9 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
             fontWeight = FontWeight.Bold,
         )
         Text(s.status)
+        if (s.audioNote != null) {
+            Text(s.audioNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
         if (s.isHost && s.localIps.isNotEmpty()) {
             Text(
                 "This phone's IP: ${s.localIps.joinToString(", ")}",

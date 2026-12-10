@@ -24,16 +24,18 @@ class SessionService : Service() {
         private const val EXTRA_IP = "ip"
         private const val EXTRA_NAME = "name"
         private const val EXTRA_HOTSPOT = "hotspot"
+        private const val EXTRA_BLUETOOTH = "bluetooth"
         private const val CHANNEL = "session"
         private const val NOTIF_ID = 1
 
-        fun start(ctx: Context, host: Boolean, ip: String?, name: String, hotspot: Boolean) {
+        fun start(ctx: Context, host: Boolean, ip: String?, name: String, hotspot: Boolean, bluetooth: Boolean) {
             val i = Intent(ctx, SessionService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_HOST, host)
                 .putExtra(EXTRA_IP, ip)
                 .putExtra(EXTRA_NAME, name)
                 .putExtra(EXTRA_HOTSPOT, hotspot)
+                .putExtra(EXTRA_BLUETOOTH, bluetooth)
             ContextCompat.startForegroundService(ctx, i)
         }
     }
@@ -57,6 +59,7 @@ class SessionService : Service() {
                     intent.getStringExtra(EXTRA_IP),
                     intent.getStringExtra(EXTRA_NAME).orEmpty(),
                     intent.getBooleanExtra(EXTRA_HOTSPOT, false),
+                    intent.getBooleanExtra(EXTRA_BLUETOOTH, false),
                 )
             }
             ACTION_STOP -> Session.stop() // onStopped will stop this service

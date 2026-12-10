@@ -1,8 +1,15 @@
 package com.syncear
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import androidx.core.content.ContextCompat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.location.LocationManager
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -58,6 +65,8 @@ data class UiState(
     val hotspotPass: String? = null,
     val hotspotWpa3: Boolean = false,
     val hotspotError: String? = null,
+    // Which audio device is used (e.g. Bluetooth earbuds), shown under the status
+    val audioNote: String? = null,
 )
 
 /** The audio + network engine. One session at a time. */
@@ -94,17 +103,27 @@ object Session {
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
+    @Volatile private var useBluetooth = false
+    @Volatile private var btActive = false
     private lateinit var appCtx: Context
 
     // ---------------------------------------------------------------- public API
 
-    fun start(ctx: Context, host: Boolean, hostIp: String?, name: String, createHotspot: Boolean = false) {
+    fun start(
+        ctx: Context,
+        host: Boolean,
+        hostIp: String?,
+        name: String,
+        createHotspot: Boolean = false,
+        bluetooth: Boolean = false,
+    ) {
         val app = ctx.applicationContext
         control.execute {
             if (running) return@execute
             running = true
             val gen = ++generation
             appCtx = app
+            useBluetooth = bluetooth
             isHost = host
             myName = name.trim().ifBlank { Build.MODEL ?: "Phone" }
             myId = Random.nextInt(1, Int.MAX_VALUE)
@@ -165,6 +184,7 @@ object Session {
             socket = null
             val toJoin = synchronized(threads) { threads.toList().also { threads.clear() } }
             toJoin.forEach { runCatching { it.join(1500) } }
+            stopBluetoothRoute()
             releaseLocks()
             hotspot?.let { h -> runCatching { h.close() } }
             hotspot = null
@@ -195,6 +215,83 @@ object Session {
         runCatching { wakeLock?.release() }
         wifiLock = null
         wakeLock = null
+    }
+
+    // ---------------------------------------------------------------- bluetooth (call mode)
+
+    /**
+     * Routes mic + speaker to Bluetooth earbuds using the call (SCO / LE Audio) profile.
+     * This is the only profile that carries the earbuds' microphone. Returns the device
+     * name, or null if no Bluetooth headset is available. Runs on a background thread.
+     */
+    @Suppress("DEPRECATION")
+    private fun startBluetoothRoute(): String? {
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        return try {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= 31) {
+                val devices = am.availableCommunicationDevices
+                val dev = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+                    ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                if (dev == null || !am.setCommunicationDevice(dev)) {
+                    am.mode = AudioManager.MODE_NORMAL
+                    return null
+                }
+                btActive = true
+                Thread.sleep(300) // let the link come up
+                dev.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth headset"
+            } else {
+                val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                val dev = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                    ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+                if (dev == null || !am.isBluetoothScoAvailableOffCall) {
+                    am.mode = AudioManager.MODE_NORMAL
+                    return null
+                }
+                val connected = CountDownLatch(1)
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context, i: Intent) {
+                        val st = i.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1)
+                        if (st == AudioManager.SCO_AUDIO_STATE_CONNECTED) connected.countDown()
+                    }
+                }
+                ContextCompat.registerReceiver(
+                    appCtx, receiver,
+                    IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+                am.startBluetoothSco()
+                am.isBluetoothScoOn = true
+                val ok = connected.await(4, TimeUnit.SECONDS)
+                runCatching { appCtx.unregisterReceiver(receiver) }
+                btActive = true // even if not confirmed yet, so stop() cleans up
+                if (!ok) {
+                    stopBluetoothRoute()
+                    return null
+                }
+                dev.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth headset"
+            }
+        } catch (_: Exception) {
+            btActive = true
+            stopBluetoothRoute()
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopBluetoothRoute() {
+        if (!btActive) return
+        btActive = false
+        runCatching {
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= 31) {
+                am.clearCommunicationDevice()
+            } else {
+                am.isBluetoothScoOn = false
+                am.stopBluetoothSco()
+            }
+            am.mode = AudioManager.MODE_NORMAL
+        }
     }
 
     // ---------------------------------------------------------------- hotspot (host)
@@ -302,6 +399,14 @@ object Session {
         }
         socket = sock
         if (!isActive(gen)) { sock.close(); return }
+
+        // Bluetooth routing must be in place before the mic/speaker streams are opened.
+        val audioNote = if (useBluetooth) {
+            startBluetoothRoute()?.let { "Bluetooth: $it (call mode)" }
+                ?: "No Bluetooth headset found. Using the phone / wired headset instead."
+        } else null
+        _state.update { if (!it.running) it else it.copy(audioNote = audioNote) }
+        if (!isActive(gen)) return
 
         spawn("syncear-mic") { micLoop(gen, sock) }
         spawn("syncear-play") { playLoop(gen) }
@@ -473,8 +578,13 @@ object Session {
         }
         // VOICE_PERFORMANCE (Android 10+) is the low-latency capture path meant for live
         // performance / monitoring. Fall back to plain MIC where it's not supported.
-        val rec = (if (Build.VERSION.SDK_INT >= 29) open(MediaRecorder.AudioSource.VOICE_PERFORMANCE) else null)
-            ?: open(MediaRecorder.AudioSource.MIC)
+        // In Bluetooth call mode, VOICE_COMMUNICATION is what routes capture to the earbuds' mic.
+        val rec = if (btActive) {
+            open(MediaRecorder.AudioSource.VOICE_COMMUNICATION) ?: open(MediaRecorder.AudioSource.MIC)
+        } else {
+            (if (Build.VERSION.SDK_INT >= 29) open(MediaRecorder.AudioSource.VOICE_PERFORMANCE) else null)
+                ?: open(MediaRecorder.AudioSource.MIC)
+        }
         if (rec == null) {
             fail("Could not open microphone (is another app using it?)")
             return
@@ -532,7 +642,10 @@ object Session {
         val builder = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(
+                        if (btActive) AudioAttributes.USAGE_VOICE_COMMUNICATION // plays on the earbuds in call mode
+                        else AudioAttributes.USAGE_MEDIA
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
