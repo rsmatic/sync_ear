@@ -1,5 +1,9 @@
 package com.syncear
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -81,6 +85,21 @@ object NetUtil {
         .filter { a -> ignoredPrefixes.none { a.ifName.startsWith(it) } }
         .mapNotNull { it.ip.hostAddress }
         .distinct()
+
+    /**
+     * Pin [sock] to the WiFi network. A host hotspot has no internet, and Android would
+     * otherwise send our packets over mobile data.
+     */
+    @Suppress("DEPRECATION")
+    fun bindToWifi(ctx: Context, sock: DatagramSocket) {
+        runCatching {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+            val wifi = cm.allNetworks.firstOrNull {
+                cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } ?: return
+            wifi.bindSocket(sock)
+        }
+    }
 
     fun broadcastAddresses(): List<InetAddress> {
         val list = addresses()

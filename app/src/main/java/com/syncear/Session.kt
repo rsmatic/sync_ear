@@ -3,11 +3,15 @@ package com.syncear
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.location.LocationManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
+import androidx.core.location.LocationManagerCompat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -27,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.random.Random
 
 data class Peer(
@@ -47,6 +52,12 @@ data class UiState(
     val myLevel: Float = 0f,
     val localIps: List<String> = emptyList(),
     val error: String? = null,
+    // Hotspot created by the host phone (LocalOnlyHotspot)
+    val hotspotRequested: Boolean = false,
+    val hotspotSsid: String? = null,
+    val hotspotPass: String? = null,
+    val hotspotWpa3: Boolean = false,
+    val hotspotError: String? = null,
 )
 
 /** The audio + network engine. One session at a time. */
@@ -82,15 +93,18 @@ object Session {
     private val threads = mutableListOf<Thread>()
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
+    private lateinit var appCtx: Context
 
     // ---------------------------------------------------------------- public API
 
-    fun start(ctx: Context, host: Boolean, hostIp: String?, name: String) {
+    fun start(ctx: Context, host: Boolean, hostIp: String?, name: String, createHotspot: Boolean = false) {
         val app = ctx.applicationContext
         control.execute {
             if (running) return@execute
             running = true
             val gen = ++generation
+            appCtx = app
             isHost = host
             myName = name.trim().ifBlank { Build.MODEL ?: "Phone" }
             myId = Random.nextInt(1, Int.MAX_VALUE)
@@ -107,7 +121,9 @@ object Session {
                 micOn = micOn,
                 monitorSelf = monitorSelf,
                 localIps = localIps,
+                hotspotRequested = host && createHotspot,
             )
+            if (host && createHotspot) main.post { startHotspot(app, gen) }
             spawn("syncear-net") { netMain(gen, hostIp) }
         }
     }
@@ -150,6 +166,8 @@ object Session {
             val toJoin = synchronized(threads) { threads.toList().also { threads.clear() } }
             toJoin.forEach { runCatching { it.join(1500) } }
             releaseLocks()
+            hotspot?.let { h -> runCatching { h.close() } }
+            hotspot = null
             mixer.clear()
             clients.clear()
             _state.value = UiState(error = error, micOn = micOn, monitorSelf = monitorSelf)
@@ -179,6 +197,79 @@ object Session {
         wakeLock = null
     }
 
+    // ---------------------------------------------------------------- hotspot (host)
+
+    private fun hotspotError(msg: String) =
+        _state.update { if (!it.running) it else it.copy(hotspotError = msg, hotspotSsid = null, hotspotPass = null) }
+
+    /** Creates a WiFi network on the host phone itself. Runs on the main thread. */
+    @SuppressLint("MissingPermission") // permissions are requested before the session starts
+    private fun startHotspot(ctx: Context, gen: Int) {
+        if (!isActive(gen)) return
+        if (Build.VERSION.SDK_INT < 26) {
+            hotspotError("Creating a hotspot needs Android 8.0 or newer. Use normal WiFi instead.")
+            return
+        }
+        if (Build.VERSION.SDK_INT < 33) {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            if (!LocationManagerCompat.isLocationEnabled(lm)) {
+                hotspotError("Turn on Location (GPS) to create the hotspot. Android requires it on this phone.")
+                return
+            }
+        }
+        val wm = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        try {
+            wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                    if (!isActive(gen)) {
+                        reservation.close()
+                        return
+                    }
+                    hotspot = reservation
+                    val (ssid, pass, wpa3) = readHotspotConfig(reservation)
+                    localIps = NetUtil.localIps()
+                    _state.update {
+                        if (!it.running) it
+                        else it.copy(
+                            hotspotSsid = ssid, hotspotPass = pass, hotspotWpa3 = wpa3,
+                            hotspotError = null, localIps = localIps,
+                        )
+                    }
+                }
+
+                override fun onStopped() {
+                    hotspot = null
+                    if (isActive(gen)) hotspotError("The phone turned off the hotspot.")
+                }
+
+                override fun onFailed(reason: Int) {
+                    val why = when (reason) {
+                        WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE ->
+                            "turn off the phone's normal Hotspot / tethering first"
+                        WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED ->
+                            "hotspots are blocked on this phone"
+                        WifiManager.LocalOnlyHotspotCallback.ERROR_NO_CHANNEL -> "no free WiFi channel"
+                        else -> "error $reason"
+                    }
+                    if (isActive(gen)) hotspotError("Couldn't create the hotspot: $why. You can still use normal WiFi.")
+                }
+            }, main)
+        } catch (e: Exception) {
+            hotspotError("Couldn't create the hotspot: ${e.message}")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readHotspotConfig(r: WifiManager.LocalOnlyHotspotReservation): Triple<String?, String?, Boolean> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = r.softApConfiguration
+            val ssid = if (Build.VERSION.SDK_INT >= 33) c.wifiSsid?.toString()?.removeSurrounding("\"") else c.ssid
+            return Triple(ssid, c.passphrase, c.securityType == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE)
+        }
+        val c = r.wifiConfiguration
+        return Triple(c?.SSID?.removeSurrounding("\""), c?.preSharedKey?.removeSurrounding("\""), false)
+    }
+
     // ---------------------------------------------------------------- networking
 
     private fun netMain(gen: Int, hostIp: String?) {
@@ -196,6 +287,9 @@ object Session {
             return
         }
         if (!isHost) {
+            // The host's WiFi/hotspot usually has no internet, so Android may route our
+            // traffic over mobile data instead. Force this socket onto WiFi.
+            NetUtil.bindToWifi(appCtx, sock)
             val ip = hostIp?.trim().orEmpty()
             try {
                 require(ip.isNotEmpty()) { "No host IP given" }
@@ -364,20 +458,24 @@ object Session {
         val minBuf = AudioRecord.getMinBufferSize(
             Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
-        val rec = try {
+        fun open(source: Int): AudioRecord? = try {
             AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                source,
                 Protocol.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 max(minBuf, Protocol.FRAME_BYTES * 4),
-            )
-        } catch (e: Exception) {
-            fail("Could not open microphone: ${e.message}")
-            return
+            ).takeIf { r ->
+                (r.state == AudioRecord.STATE_INITIALIZED).also { ok -> if (!ok) r.release() }
+            }
+        } catch (_: Exception) {
+            null
         }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release()
+        // VOICE_PERFORMANCE (Android 10+) is the low-latency capture path meant for live
+        // performance / monitoring. Fall back to plain MIC where it's not supported.
+        val rec = (if (Build.VERSION.SDK_INT >= 29) open(MediaRecorder.AudioSource.VOICE_PERFORMANCE) else null)
+            ?: open(MediaRecorder.AudioSource.MIC)
+        if (rec == null) {
             fail("Could not open microphone (is another app using it?)")
             return
         }
@@ -415,9 +513,9 @@ object Session {
                     pkt[j++] = i.toByte()
                     pkt[j++] = (i shr 8).toByte()
                 }
-                if (monitorSelf) mixer.push(myId, seq, pkt, Protocol.HEADER, Protocol.FRAME_BYTES)
                 seq++
-                sendToAll(sock, pkt, pkt.size, exceptId = 0)
+                sendToAll(sock, pkt, pkt.size, exceptId = 0) // send first: network is the critical path
+                if (monitorSelf) mixer.pushLocal(frame)
             }
         } catch (_: InterruptedException) {
         } finally {
@@ -445,7 +543,8 @@ object Session {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(max(minOut, Protocol.FRAME_BYTES * 2))
+            // Large capacity so the buffer can grow if needed; the *used* size is kept small below.
+            .setBufferSizeInBytes(max(minOut, Protocol.FRAME_BYTES * 8))
             .setTransferMode(AudioTrack.MODE_STREAM)
         if (Build.VERSION.SDK_INT >= 26) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
 
@@ -455,6 +554,18 @@ object Session {
             fail("Could not open speaker/headset: ${e.message}")
             return
         }
+
+        // Start with the smallest output buffer the hardware allows (2 bursts) and grow it
+        // only if the device actually glitches (underruns).
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val burst = am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()
+            ?.takeIf { it in 32..2048 } ?: 240
+        val capacity = track.bufferCapacityInFrames
+        var bufFrames = (burst * 2).coerceAtMost(capacity)
+        runCatching { bufFrames = track.setBufferSizeInFrames(bufFrames).takeIf { it > 0 } ?: bufFrames }
+        var lastUnderruns = 0
+        var loops = 0
+
         val out = ShortArray(Protocol.FRAME_SAMPLES)
         try {
             track.play()
@@ -462,6 +573,15 @@ object Session {
                 mixer.mix(out)
                 // Blocking write: paced by the audio hardware clock.
                 if (track.write(out, 0, out.size) < 0) Thread.sleep(10)
+
+                if (++loops % 50 == 0) { // every ~0.5 s
+                    val u = track.underrunCount
+                    if (u > lastUnderruns && bufFrames < capacity) {
+                        bufFrames = min(capacity, bufFrames + burst)
+                        runCatching { track.setBufferSizeInFrames(bufFrames) }
+                    }
+                    lastUnderruns = u
+                }
             }
         } catch (_: InterruptedException) {
         } finally {

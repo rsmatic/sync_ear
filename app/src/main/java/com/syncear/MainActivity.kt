@@ -3,6 +3,13 @@ package com.syncear
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.material3.Card
+import androidx.compose.ui.graphics.asImageBitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -81,40 +88,56 @@ private fun App() {
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result[Manifest.permission.RECORD_AUDIO] == true) pending?.invoke()
+    ) { _ ->
+        // Only the mic is mandatory. If hotspot permissions were denied, the session
+        // still starts and the hotspot section shows the error.
+        if (granted(ctx, Manifest.permission.RECORD_AUDIO)) pending?.invoke()
         else Toast.makeText(ctx, "Microphone permission is required", Toast.LENGTH_LONG).show()
         pending = null
     }
 
-    fun withPermissions(action: () -> Unit) {
-        val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) {
+    fun withPermissions(hotspot: Boolean, action: () -> Unit) {
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (hotspot) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            } else {
+                perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+        }
+        val missing = perms.filterNot { granted(ctx, it) }
+        if (missing.isEmpty()) {
             action()
         } else {
             pending = action
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-            launcher.launch(perms.toTypedArray())
+            launcher.launch(missing.toTypedArray())
         }
     }
 
     if (state.running) {
         SessionScreen(state, onStop = { Session.stop() })
     } else {
-        HomeScreen(state.error) { host, ip, name ->
-            withPermissions { SessionService.start(ctx, host, ip, name) }
+        HomeScreen(state.error) { host, ip, name, hotspot ->
+            withPermissions(host && hotspot) { SessionService.start(ctx, host, ip, name, host && hotspot) }
         }
     }
 }
 
+private fun granted(ctx: Context, perm: String) =
+    ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED
+
 @Composable
-private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, name: String) -> Unit) {
+private fun HomeScreen(
+    error: String?,
+    onStart: (host: Boolean, ip: String?, name: String, hotspot: Boolean) -> Unit,
+) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("syncear", Context.MODE_PRIVATE) }
     var name by remember { mutableStateOf(prefs.getString("name", null) ?: (Build.MODEL ?: "")) }
     var manualIp by remember { mutableStateOf(prefs.getString("lastIp", "") ?: "") }
+    var hotspot by remember { mutableStateOf(prefs.getBoolean("hotspot", true)) }
 
     val discovery = remember { Discovery(ctx.applicationContext) }
     DisposableEffect(Unit) {
@@ -124,10 +147,10 @@ private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, nam
     val hosts by discovery.hosts.collectAsState()
 
     fun go(host: Boolean, ip: String?) {
-        val e = prefs.edit().putString("name", name.trim())
+        val e = prefs.edit().putString("name", name.trim()).putBoolean("hotspot", hotspot)
         if (ip != null) e.putString("lastIp", ip.trim())
         e.apply()
-        onStart(host, ip, name)
+        onStart(host, ip, name, hotspot)
     }
 
     Column(
@@ -159,16 +182,33 @@ private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, nam
         HorizontalDivider()
         Text("1. Create a group", style = MaterialTheme.typography.titleMedium)
         Text(
-            "This phone will be the host. Everyone must be on the same WiFi, " +
-                "or connected to this phone's Hotspot.",
+            if (hotspot) "This phone will be the host and create its own WiFi network. " +
+                "The others join it by scanning a QR code."
+            else "This phone will be the host. Everyone must be on the same WiFi as this phone.",
             style = MaterialTheme.typography.bodySmall,
         )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Create WiFi from this phone")
+                Text(
+                    "Best for low delay. No router needed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = hotspot, onCheckedChange = { hotspot = it })
+        }
         Button(onClick = { go(true, null) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Text("Be the Host")
         }
 
         HorizontalDivider()
         Text("2. Join a group", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "If the host created WiFi, scan the QR code on the host's screen with your camera " +
+                "to connect, then come back here.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         if (hosts.isEmpty()) {
             Text("Searching for a host on WiFi...", style = MaterialTheme.typography.bodySmall)
         } else {
@@ -197,12 +237,63 @@ private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, nam
         Text(
             "Tips:\n" +
                 "• Wired headsets have the lowest delay. Bluetooth adds extra delay.\n" +
-                "• No WiFi router? Turn on the host phone's Hotspot and connect the others to it.\n" +
+                "• The host's own WiFi gives lower delay than a busy router.\n" +
                 "• Use the volume buttons to adjust what you hear.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+@Composable
+private fun HotspotCard(s: UiState) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val ssid = s.hotspotSsid
+            val pass = s.hotspotPass
+            when {
+                ssid != null -> {
+                    Text("This phone's WiFi is on", style = MaterialTheme.typography.titleMedium)
+                    val qr = remember(ssid, pass, s.hotspotWpa3) {
+                        wifiQrBitmap(ssid, pass, s.hotspotWpa3)
+                    }
+                    Image(
+                        bitmap = qr.asImageBitmap(),
+                        contentDescription = "WiFi QR code",
+                        modifier = Modifier.size(220.dp),
+                    )
+                    Text("WiFi name: $ssid", fontWeight = FontWeight.Bold)
+                    if (pass != null) Text("Password: $pass", fontWeight = FontWeight.Bold)
+                    Text(
+                        "On the other phones: scan this QR with the camera (or pick this WiFi in " +
+                            "Settings). If asked, choose to stay connected without internet. " +
+                            "Then open SyncEar and tap Join.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                s.hotspotError != null -> Text(s.hotspotError, color = MaterialTheme.colorScheme.error)
+                else -> Text("Creating WiFi network...")
+            }
+        }
+    }
+}
+
+/** Standard WiFi QR format understood by Android/iOS camera apps. */
+private fun wifiQrBitmap(ssid: String, pass: String?, wpa3: Boolean, size: Int = 512): Bitmap {
+    fun esc(v: String) = v.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+        .replace(":", "\\:").replace("\"", "\\\"")
+    val text = if (pass.isNullOrEmpty()) "WIFI:T:nopass;S:${esc(ssid)};;"
+    else "WIFI:T:${if (wpa3) "SAE" else "WPA"};S:${esc(ssid)};P:${esc(pass)};;"
+    val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 1))
+    val px = IntArray(size * size)
+    for (y in 0 until size) for (x in 0 until size) {
+        px[y * size + x] = if (m[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+    }
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply { setPixels(px, 0, size, 0, 0, size, size) }
 }
 
 @Composable
@@ -228,6 +319,7 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (s.isHost && s.hotspotRequested) HotspotCard(s)
 
         Button(
             onClick = { Session.setMic(!s.micOn) },

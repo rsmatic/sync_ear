@@ -11,7 +11,8 @@ A new APK is built automatically by GitHub Actions on every push to `main`.
 
 ## How it works
 
-- One phone is the **Host**. The others **join**. Everyone must be on the same WiFi, or connected to the host's Hotspot.
+- One phone is the **Host**. By default it **creates its own WiFi network** (Android LocalOnlyHotspot) and shows a
+  QR code. The other phones scan it with their camera to join. You can also turn this off and use a normal WiFi router.
 - Each phone sends its mic audio to the host over UDP, as 48 kHz mono audio in 10 ms packets.
 - The host relays the audio to everyone else. Each phone mixes the voices it receives into the headset.
 - Joining phones find the host automatically via UDP broadcast. You can also type in the host's IP.
@@ -33,9 +34,20 @@ A new APK is built automatically by GitHub Actions on every push to `main`.
 
 ## Usage
 
-1. On the host phone, enter your name and tap **Be the Host**.
-2. On the other phones, tap **Join ...**. If the host isn't listed, type the IP shown on the host's screen.
-3. Put on your headset and talk.
+1. On the host phone, enter your name, leave **Create WiFi from this phone** on, and tap **Be the Host**.
+   Allow the permissions. On Android 8–12, Location must be turned on (Android requires it to create a hotspot).
+2. On the other phones, scan the QR code on the host's screen with the camera to join its WiFi.
+   If Android says "no internet", choose to stay connected.
+3. Open SyncEar on those phones and tap **Join ...**. If the host isn't listed, type the IP shown on the host's screen.
+4. Put on your headset and talk.
+
+## Low-latency tricks used
+
+- Low-latency mic path (`VOICE_PERFORMANCE` on Android 10+) and low-latency playback track
+- Playback buffer starts at 2 hardware bursts and only grows if the device glitches
+- Adaptive jitter buffer: starts at 20 ms per sender and grows only on real network jitter
+- "Hear my own voice" skips the network and jitter buffer entirely
+- WiFi low-latency lock, voice-priority (DSCP EF) packets, and sockets pinned to WiFi
 
 ## Building locally
 
@@ -47,7 +59,7 @@ Minimum: Android 7.0 (API 24).
 
 ## Notes
 
-- **Latency**: about 80–150 ms on good WiFi with a wired headset. **Bluetooth** headsets add roughly 150–250 ms,
+- **Latency**: roughly 40–80 ms on the host's own WiFi with a wired headset (depends on the phone). **Bluetooth** headsets add roughly 150–250 ms,
   so wired is better for musicians.
 - **5 GHz WiFi** or the host's Hotspot gives the best results.
 - Some routers, especially public or hotel WiFi, use "client isolation", so phones can't see each other.
