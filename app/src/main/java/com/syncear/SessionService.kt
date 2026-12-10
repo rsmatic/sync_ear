@@ -42,7 +42,7 @@ class SessionService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val host = intent.getBooleanExtra(EXTRA_HOST, false)
-                val text = if (host) "Host ng grupo • tumatakbo ang mic" else "Kasali sa grupo • tumatakbo ang mic"
+                val text = if (host) "Hosting group • mic is live" else "In group • mic is live"
                 val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
                 ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
                 Session.onStopped = {
@@ -90,7 +90,7 @@ class SessionService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(0, "Itigil", stop)
+            .addAction(0, "Stop", stop)
             .build()
     }
 }

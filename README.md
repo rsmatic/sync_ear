@@ -1,56 +1,66 @@
 # SyncEar
 
-Android app na nagkokonekta ng ilang phone gamit ang WiFi para magamit na **wireless in-ear monitor / intercom**.
-Ang mic ng bawat phone (o mic ng headset) ay naririnig ng lahat ng kasali sa kanilang headset.
+An Android app that connects several phones over WiFi so they can be used as a **wireless in-ear monitor / intercom**.
+Each phone's microphone (or headset mic) is heard by everyone in the group through their headset.
 
-## Paano gumagana
+## Download
 
-- Isang phone ang **Host**. Ang iba ay **sumasali** (dapat iisang WiFi, o naka-connect sa Hotspot ng host).
-- Bawat phone ay nagpapadala ng mic audio sa host (UDP, 48 kHz mono, 10 ms na packet).
-- Ipinapasa ng host ang audio sa lahat ng iba. Bawat phone ay pinaghahalo (mix) ang mga boses papunta sa headset.
-- Kusang nakikita ang host sa WiFi (UDP broadcast). Pwede ring i-type ang IP ng host.
-- Tuloy pa rin ito kahit naka-off ang screen (foreground service na may notification).
+Latest APK: **https://github.com/rsmatic/sync_ear/releases/latest/download/SyncEar.apk**
 
-## Mga feature
+A new APK is built automatically by GitHub Actions on every push to `main`.
 
-- Mute / unmute ng mic (malaking button)
-- "Marinig ang sariling boses": self-monitoring na parang in-ear
-- Listahan ng mga kasali, may berdeng ilaw kapag may nagsasalita
-- Volume buttons para sa lakas ng naririnig
+## How it works
 
-## Paano i-build
+- One phone is the **Host**. The others **join**. Everyone must be on the same WiFi, or connected to the host's Hotspot.
+- Each phone sends its mic audio to the host over UDP, as 48 kHz mono audio in 10 ms packets.
+- The host relays the audio to everyone else. Each phone mixes the voices it receives into the headset.
+- Joining phones find the host automatically via UDP broadcast. You can also type in the host's IP.
+- Audio keeps running with the screen off, using a foreground service with a notification.
 
-1. I-install ang [Android Studio](https://developer.android.com/studio) (kasama na ang JDK at Android SDK).
-2. **File → Open** → piliin ang folder na ito (`sync_ear`).
-3. Hintaying matapos ang Gradle sync (ida-download nito ang Gradle 8.9 at mga library).
-4. Isaksak ang phone (naka-on ang USB debugging), tapos pindutin ang **Run ▶**.
-5. Para sa APK na ipapasa sa ibang phone: **Build → Build App Bundle(s) / APK(s) → Build APK(s)**.
-   Lalabas ito sa `app/build/outputs/apk/debug/app-debug.apk`.
+## Features
+
+- Big mute / unmute button
+- "Hear my own voice": self-monitoring, like an in-ear monitor
+- Member list with a green dot when someone is talking
+- Volume buttons control what you hear
+
+## Installing
+
+1. Open the download link on each phone.
+2. Tap the downloaded **SyncEar.apk**.
+3. Allow "Install unknown apps" for your browser or file manager if asked.
+4. If Play Protect warns you, choose **Install anyway**. It warns because this is a debug build, not a Play Store app.
+
+## Usage
+
+1. On the host phone, enter your name and tap **Be the Host**.
+2. On the other phones, tap **Join ...**. If the host isn't listed, type the IP shown on the host's screen.
+3. Put on your headset and talk.
+
+## Building locally
+
+1. Install [Android Studio](https://developer.android.com/studio).
+2. **File → Open** and select this folder.
+3. Wait for Gradle sync, then press **Run ▶** with a phone connected (USB debugging on).
 
 Minimum: Android 7.0 (API 24).
 
-## Paano gamitin
+## Notes
 
-1. Sa host phone: ilagay ang pangalan, tapos pindutin ang **Maging Host**.
-2. Sa ibang phone: dapat lumabas ang **Sumali kay ...**. Kung hindi lumabas, i-type ang IP na nakikita sa host screen.
-3. Isuot ang headset, tapos magsalita.
+- **Latency**: about 80–150 ms on good WiFi with a wired headset. **Bluetooth** headsets add roughly 150–250 ms,
+  so wired is better for musicians.
+- **5 GHz WiFi** or the host's Hotspot gives the best results.
+- Some routers, especially public or hotel WiFi, use "client isolation", so phones can't see each other.
+  Use the host's Hotspot instead.
+- Audio is raw, with no echo cancellation. Use headsets to avoid feedback.
 
-## Mga paalala
+## Code layout
 
-- **Delay**: humigit-kumulang 80–150 ms sa magandang WiFi gamit ang wired headset. Ang **Bluetooth** headset ay
-  nagdadagdag ng mga 150–250 ms, kaya mas mainam ang wired para sa musikero.
-- Mas mabilis at mas stable kung **5 GHz WiFi** o Hotspot ng host ang gamit.
-- May mga router (lalo na sa public/hotel WiFi) na may "client isolation" kaya hindi magkakakita ang mga phone.
-  Gamitin na lang ang Hotspot ng host.
-- Raw audio ito na walang echo cancellation. Gumamit ng headset para hindi bumalik ang tunog sa mic (feedback).
-
-## Istruktura ng code
-
-| File | Laman |
+| File | Purpose |
 |---|---|
 | `Session.kt` | Engine: UDP networking, mic capture, playback, host relay |
-| `JitterMixer.kt` | Jitter buffer bawat kasali at pag-mix ng audio |
-| `Discovery.kt` | Paghahanap ng host sa WiFi |
-| `SessionService.kt` | Foreground service para tuloy kahit naka-off ang screen |
+| `JitterMixer.kt` | Per-member jitter buffer and audio mixing |
+| `Discovery.kt` | Finding the host on WiFi |
+| `SessionService.kt` | Foreground service so audio keeps running with the screen off |
 | `MainActivity.kt` | UI (Jetpack Compose) |
-| `Protocol.kt` | Format ng packet at network helpers |
+| `Protocol.kt` | Packet format and network helpers |

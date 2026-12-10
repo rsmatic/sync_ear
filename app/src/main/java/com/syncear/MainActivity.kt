@@ -83,7 +83,7 @@ private fun App() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         if (result[Manifest.permission.RECORD_AUDIO] == true) pending?.invoke()
-        else Toast.makeText(ctx, "Kailangan ang permiso sa mikropono", Toast.LENGTH_LONG).show()
+        else Toast.makeText(ctx, "Microphone permission is required", Toast.LENGTH_LONG).show()
         pending = null
     }
 
@@ -140,7 +140,7 @@ private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, nam
     ) {
         Text("SyncEar", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         Text(
-            "Wireless in-ear / intercom gamit ang WiFi",
+            "Wireless in-ear / intercom over WiFi",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -151,30 +151,30 @@ private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, nam
         OutlinedTextField(
             value = name,
             onValueChange = { name = it.take(24) },
-            label = { Text("Pangalan mo") },
+            label = { Text("Your name") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
 
         HorizontalDivider()
-        Text("1. Gumawa ng grupo", style = MaterialTheme.typography.titleMedium)
+        Text("1. Create a group", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Ang phone na ito ang magiging host. Dapat nasa iisang WiFi ang lahat, " +
-                "o naka-connect sila sa Hotspot ng phone na ito.",
+            "This phone will be the host. Everyone must be on the same WiFi, " +
+                "or connected to this phone's Hotspot.",
             style = MaterialTheme.typography.bodySmall,
         )
         Button(onClick = { go(true, null) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text("Maging Host")
+            Text("Be the Host")
         }
 
         HorizontalDivider()
-        Text("2. Sumali sa grupo", style = MaterialTheme.typography.titleMedium)
+        Text("2. Join a group", style = MaterialTheme.typography.titleMedium)
         if (hosts.isEmpty()) {
-            Text("Naghahanap ng host sa WiFi...", style = MaterialTheme.typography.bodySmall)
+            Text("Searching for a host on WiFi...", style = MaterialTheme.typography.bodySmall)
         } else {
             hosts.forEach { h ->
                 OutlinedButton(onClick = { go(false, h.ip) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Sumali kay ${h.name}  (${h.ip})")
+                    Text("Join ${h.name}  (${h.ip})")
                 }
             }
         }
@@ -182,23 +182,23 @@ private fun HomeScreen(error: String?, onStart: (host: Boolean, ip: String?, nam
             OutlinedTextField(
                 value = manualIp,
                 onValueChange = { manualIp = it.trim() },
-                label = { Text("IP ng host (kung hindi lumabas)") },
+                label = { Text("Host IP (if not listed)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
             Button(onClick = { go(false, manualIp) }, enabled = manualIp.isNotBlank()) {
-                Text("Kumonekta")
+                Text("Connect")
             }
         }
 
         HorizontalDivider()
         Text(
             "Tips:\n" +
-                "• Wired headset ang pinakamababa ang delay. May dagdag na delay ang Bluetooth.\n" +
-                "• Kung walang WiFi router, i-on ang Hotspot ng host phone at doon i-connect ang iba.\n" +
-                "• Gamitin ang volume buttons para lakasan/hinaan ang naririnig.",
+                "• Wired headsets have the lowest delay. Bluetooth adds extra delay.\n" +
+                "• No WiFi router? Turn on the host phone's Hotspot and connect the others to it.\n" +
+                "• Use the volume buttons to adjust what you hear.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -216,14 +216,14 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            if (s.isHost) "Host ng Grupo" else "Kasali sa Grupo",
+            if (s.isHost) "Group Host" else "Group Member",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
         )
         Text(s.status)
         if (s.isHost && s.localIps.isNotEmpty()) {
             Text(
-                "IP ng phone na ito: ${s.localIps.joinToString(", ")}",
+                "This phone's IP: ${s.localIps.joinToString(", ")}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -237,7 +237,7 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (s.micOn) "MIC: ON" else "MIC: MUTED", fontSize = 26.sp, color = Color.White)
                 Text(
-                    if (s.micOn) "pindutin para i-mute" else "pindutin para magsalita",
+                    if (s.micOn) "tap to mute" else "tap to talk",
                     fontSize = 13.sp,
                     color = Color.White,
                 )
@@ -250,9 +250,9 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Marinig ang sariling boses")
+                Text("Hear my own voice")
                 Text(
-                    "Parang in-ear monitor (may kaunting delay)",
+                    "Like an in-ear monitor (slight delay)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -261,7 +261,7 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
         }
 
         HorizontalDivider()
-        Text("Mga kasali (${s.peers.size})", style = MaterialTheme.typography.titleMedium)
+        Text("Members (${s.peers.size})", style = MaterialTheme.typography.titleMedium)
         s.peers.forEach { p ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -270,14 +270,14 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
                         .background(if (p.talking) TALK else Color.Gray, CircleShape)
                 )
                 Spacer(Modifier.width(10.dp))
-                val tags = listOfNotNull(if (p.isHost) "host" else null, if (p.isMe) "ikaw" else null)
+                val tags = listOfNotNull(if (p.isHost) "host" else null, if (p.isMe) "you" else null)
                 Text(p.name + if (tags.isEmpty()) "" else "  (${tags.joinToString(", ")})")
             }
         }
 
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text(if (s.isHost) "Itigil ang grupo" else "Umalis sa grupo")
+            Text(if (s.isHost) "End group" else "Leave group")
         }
     }
 }

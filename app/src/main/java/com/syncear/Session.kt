@@ -103,7 +103,7 @@ object Session {
             _state.value = UiState(
                 running = true,
                 isHost = host,
-                status = if (host) "Nagsisimula..." else "Kumokonekta...",
+                status = if (host) "Starting..." else "Connecting...",
                 micOn = micOn,
                 monitorSelf = monitorSelf,
                 localIps = localIps,
@@ -192,17 +192,17 @@ object Session {
                 bind(InetSocketAddress(if (isHost) Protocol.PORT else 0))
             }
         } catch (e: Exception) {
-            fail("Hindi mabuksan ang network port: ${e.message}")
+            fail("Could not open network port: ${e.message}")
             return
         }
         if (!isHost) {
             val ip = hostIp?.trim().orEmpty()
             try {
-                require(ip.isNotEmpty()) { "Walang IP ng host" }
+                require(ip.isNotEmpty()) { "No host IP given" }
                 hostAddr = InetSocketAddress(InetAddress.getByName(ip), Protocol.PORT)
             } catch (e: Exception) {
                 sock.close()
-                fail("Maling IP ng host: ${e.message}")
+                fail("Invalid host IP: ${e.message}")
                 return
             }
         }
@@ -277,7 +277,7 @@ object Session {
 
                 Protocol.T_BYE -> {
                     if (isHost) clients.remove(sender)
-                    else if (fromHost) fail("Itinigil ng host ang grupo.")
+                    else if (fromHost) fail("The host ended the group.")
                 }
 
                 Protocol.T_ROSTER -> if (fromHost) {
@@ -332,17 +332,17 @@ object Session {
             peers = listOf(Peer(myId, myName, isMe = true, isHost = true, talking = meTalking)) +
                 clients.map { (id, c) -> Peer(id, c.name, isMe = false, isHost = false, talking = talking(id)) }
                     .sortedBy { it.name.lowercase() }
-            status = if (clients.isEmpty()) "Host ka. Hinihintay ang ibang phone..."
-            else "Host ka • ${clients.size} ang nakakonekta"
+            status = if (clients.isEmpty()) "You are the host. Waiting for other phones..."
+            else "You are the host • ${clients.size} connected"
         } else {
             peers = roster.mapIndexed { i, (id, name) ->
                 val me = id == myId
                 Peer(id, name, isMe = me, isHost = i == 0, talking = if (me) meTalking else talking(id))
             }
             status = when {
-                lastHostSeen == 0L -> "Kumokonekta sa host..."
-                now - lastHostSeen > 4000 -> "Nawala ang host, sinusubukang kumonekta ulit..."
-                else -> "Nakakonekta sa host"
+                lastHostSeen == 0L -> "Connecting to host..."
+                now - lastHostSeen > 4000 -> "Lost the host, reconnecting..."
+                else -> "Connected to host"
             }
         }
         _state.update {
@@ -373,12 +373,12 @@ object Session {
                 max(minBuf, Protocol.FRAME_BYTES * 4),
             )
         } catch (e: Exception) {
-            fail("Hindi mabuksan ang mikropono: ${e.message}")
+            fail("Could not open microphone: ${e.message}")
             return
         }
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
-            fail("Hindi mabuksan ang mikropono (ginagamit ba ng ibang app?)")
+            fail("Could not open microphone (is another app using it?)")
             return
         }
 
@@ -452,7 +452,7 @@ object Session {
         val track = try {
             builder.build()
         } catch (e: Exception) {
-            fail("Hindi mabuksan ang speaker/headset: ${e.message}")
+            fail("Could not open speaker/headset: ${e.message}")
             return
         }
         val out = ShortArray(Protocol.FRAME_SAMPLES)
