@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.ui.graphics.asImageBitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -159,6 +162,42 @@ private fun HomeScreen(
         onStart(host, ip, name, hotspot, bluetooth)
     }
 
+    var joinStatus by remember { mutableStateOf<String?>(null) }
+    var joinBusy by remember { mutableStateOf(false) }
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val text = result.contents ?: return@rememberLauncherForActivityResult // cancelled
+        when (val qr = QrCode.parse(text)) {
+            is QrCode.Join -> {
+                joinStatus = null
+                go(false, qr.ip)
+            }
+            is QrCode.Wifi -> {
+                joinBusy = true
+                joinStatus = "Connecting to WiFi \"${qr.ssid}\"... Tap Connect if Android asks."
+                WifiJoiner.connect(ctx, qr) { ip, err ->
+                    joinBusy = false
+                    if (ip != null) {
+                        joinStatus = null
+                        go(false, ip)
+                    } else {
+                        joinStatus = err
+                    }
+                }
+            }
+            QrCode.Unknown -> joinStatus = "That QR code isn't from SyncEar."
+        }
+    }
+    fun scan() {
+        joinStatus = null
+        scanLauncher.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Scan the QR code on the host's screen")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+        )
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -223,11 +262,32 @@ private fun HomeScreen(
 
         HorizontalDivider()
         Text("2. Join a group", style = MaterialTheme.typography.titleMedium)
+        Button(
+            onClick = { scan() },
+            enabled = !joinBusy,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) {
+            Text("Scan QR to join")
+        }
         Text(
-            "If the host created WiFi, scan the QR code on the host's screen with your camera " +
-                "to connect, then come back here.",
+            "Scan the QR code on the host's screen. The app connects to the host's WiFi and joins by itself.",
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (joinStatus != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (joinBusy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(
+                    joinStatus.orEmpty(),
+                    color = if (joinBusy) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Text("Or pick a host on this WiFi:", style = MaterialTheme.typography.bodyMedium)
         if (hosts.isEmpty()) {
             Text("Searching for a host on WiFi...", style = MaterialTheme.typography.bodySmall)
         } else {
@@ -278,7 +338,7 @@ private fun HotspotCard(s: UiState) {
                 ssid != null -> {
                     Text("This phone's WiFi is on", style = MaterialTheme.typography.titleMedium)
                     val qr = remember(ssid, pass, s.hotspotWpa3) {
-                        wifiQrBitmap(ssid, pass, s.hotspotWpa3)
+                        qrBitmap(QrCode.wifiText(ssid, pass, s.hotspotWpa3))
                     }
                     Image(
                         bitmap = qr.asImageBitmap(),
@@ -288,9 +348,8 @@ private fun HotspotCard(s: UiState) {
                     Text("WiFi name: $ssid", fontWeight = FontWeight.Bold)
                     if (pass != null) Text("Password: $pass", fontWeight = FontWeight.Bold)
                     Text(
-                        "On the other phones: scan this QR with the camera (or pick this WiFi in " +
-                            "Settings). If asked, choose to stay connected without internet. " +
-                            "Then open SyncEar and tap Join.",
+                        "On the other phones: open SyncEar and tap \"Scan QR to join\". " +
+                            "(Or scan with the camera app / pick this WiFi in Settings, then tap Join.)",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -301,12 +360,27 @@ private fun HotspotCard(s: UiState) {
     }
 }
 
-/** Standard WiFi QR format understood by Android/iOS camera apps. */
-private fun wifiQrBitmap(ssid: String, pass: String?, wpa3: Boolean, size: Int = 512): Bitmap {
-    fun esc(v: String) = v.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
-        .replace(":", "\\:").replace("\"", "\\\"")
-    val text = if (pass.isNullOrEmpty()) "WIFI:T:nopass;S:${esc(ssid)};;"
-    else "WIFI:T:${if (wpa3) "SAE" else "WPA"};S:${esc(ssid)};P:${esc(pass)};;"
+/** Host on a normal WiFi: a QR that carries this phone's IP so others join in one scan. */
+@Composable
+private fun JoinQrCard(ip: String) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Scan to join", style = MaterialTheme.typography.titleMedium)
+            val qr = remember(ip) { qrBitmap(QrCode.joinText(ip)) }
+            Image(bitmap = qr.asImageBitmap(), contentDescription = "Join QR code", modifier = Modifier.size(200.dp))
+            Text(
+                "On the other phones (on the same WiFi): open SyncEar and tap \"Scan QR to join\".",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+private fun qrBitmap(text: String, size: Int = 512): Bitmap {
     val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 1))
     val px = IntArray(size * size)
     for (y in 0 until size) for (x in 0 until size) {
@@ -342,6 +416,9 @@ private fun SessionScreen(s: UiState, onStop: () -> Unit) {
             )
         }
         if (s.isHost && s.hotspotRequested) HotspotCard(s)
+        if (s.isHost && (!s.hotspotRequested || s.hotspotError != null) && s.localIps.isNotEmpty()) {
+            JoinQrCard(s.localIps.first())
+        }
 
         Button(
             onClick = { Session.setMic(!s.micOn) },

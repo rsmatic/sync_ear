@@ -185,6 +185,7 @@ object Session {
             val toJoin = synchronized(threads) { threads.toList().also { threads.clear() } }
             toJoin.forEach { runCatching { it.join(1500) } }
             stopBluetoothRoute()
+            if (!isHost) WifiJoiner.release(appCtx) // drop the in-app WiFi connection, if any
             releaseLocks()
             hotspot?.let { h -> runCatching { h.close() } }
             hotspot = null

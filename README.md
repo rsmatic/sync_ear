@@ -36,10 +36,12 @@ A new APK is built automatically by GitHub Actions on every push to `main`.
 
 1. On the host phone, enter your name, leave **Create WiFi from this phone** on, and tap **Be the Host**.
    Allow the permissions. On Android 8–12, Location must be turned on (Android requires it to create a hotspot).
-2. On the other phones, scan the QR code on the host's screen with the camera to join its WiFi.
-   If Android says "no internet", choose to stay connected.
-3. Open SyncEar on those phones and tap **Join ...**. If the host isn't listed, type the IP shown on the host's screen.
-4. Put on your headset and talk.
+2. On the other phones, open SyncEar and tap **Scan QR to join**, then scan the QR code on the host's screen.
+   The app connects to the host's WiFi by itself (tap **Connect** if Android asks) and joins the group.
+   - A host on a normal WiFi router shows a "Scan to join" QR with its IP instead. Scanning it joins directly.
+   - Without the scanner: scan with the camera app or pick the WiFi in Settings, then tap **Join ...**,
+     or type the IP shown on the host's screen.
+3. Put on your headset and talk.
 
 ## Low-latency tricks used
 
